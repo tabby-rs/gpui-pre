@@ -1,10 +1,14 @@
-use std::{borrow::Cow, sync::LazyLock};
+use std::{
+    borrow::Cow,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
 use collections::FxHashMap;
 use itertools::Itertools;
 use windows::Win32::{
-    Foundation::{HANDLE, HGLOBAL},
+    Foundation::{HANDLE, HGLOBAL, HWND},
     System::{
         DataExchange::{
             CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats,
@@ -67,8 +71,8 @@ fn get_clipboard_data(format: u32) -> Option<LockedGlobal> {
     LockedGlobal::lock(global)
 }
 
-pub(crate) fn write_to_clipboard(item: ClipboardItem) {
-    let Some(_clip) = ClipboardGuard::open() else {
+pub(crate) fn write_to_clipboard(owner: HWND, item: ClipboardItem) {
+    let Some(_clip) = ClipboardGuard::open(owner) else {
         return;
     };
 
@@ -89,8 +93,8 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) {
     }
 }
 
-pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
-    let _clip = ClipboardGuard::open()?;
+pub(crate) fn read_from_clipboard(owner: HWND) -> Option<ClipboardItem> {
+    let _clip = ClipboardGuard::open(owner)?;
 
     let mut entries = Vec::new();
     let mut have_text = false;
@@ -340,15 +344,34 @@ fn gpui_to_image_format(value: ImageFormat) -> Option<image::ImageFormat> {
     }
 }
 
+/// How long to keep trying to open the clipboard while another program has it open.
+const OPEN_TIMEOUT: Duration = Duration::from_millis(100);
+
 struct ClipboardGuard;
 
 impl ClipboardGuard {
-    fn open() -> Option<Self> {
-        match unsafe { OpenClipboard(None) } {
-            Ok(()) => Some(Self),
-            Err(e) => {
-                log::error!("Failed to open clipboard: {e}");
-                None
+    /// Opens the clipboard for `owner`, retrying briefly while another program (a clipboard
+    /// manager, the clipboard history) has it open. With a NULL owner another program's
+    /// `OpenClipboard(NULL)` succeeds while the clipboard is open and takes it over, so the
+    /// `EmptyClipboard`, `SetClipboardData` and `CloseClipboard` that follow fail with
+    /// "Thread does not have a clipboard open"; with a window it fails and that program waits.
+    fn open(owner: HWND) -> Option<Self> {
+        let start = Instant::now();
+        let mut attempt: usize = 0;
+        loop {
+            match unsafe { OpenClipboard(Some(owner)) } {
+                Ok(()) => return Some(Self),
+                // Waits of 1, 2 and 4ms, then 5ms, so that a short release between two opens by
+                // another program is not missed.
+                Err(_) if start.elapsed() < OPEN_TIMEOUT => {
+                    let wait = [1, 2, 4].get(attempt).copied().unwrap_or(5);
+                    std::thread::sleep(Duration::from_millis(wait));
+                    attempt += 1;
+                }
+                Err(e) => {
+                    log::error!("Failed to open clipboard: {e}");
+                    return None;
+                }
             }
         }
     }
