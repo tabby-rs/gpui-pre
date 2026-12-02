@@ -680,7 +680,11 @@ impl X11Client {
                                     events.push(last_keymap_change_event);
                                 }
 
-                                last_key_release = Some(event);
+                                // Two releases in a row (keys released at once): the earlier one
+                                // is no repeat and goes on.
+                                if let Some(earlier) = last_key_release.replace(event) {
+                                    events.push(earlier);
+                                }
                             }
                             Event::KeyPress(key_press) => {
                                 if let Some(last_keymap_change_event) =
