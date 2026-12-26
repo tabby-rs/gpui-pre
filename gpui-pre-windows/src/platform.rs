@@ -1317,22 +1317,33 @@ impl WindowsPlatformInner {
                     // then quit out of foreground work to allow us to process other gpui events first before returning back to foreground task work
                     // if we don't we might not for example process window quit events
                     let mut msg = MSG::default();
-                    let process_message = |msg: &_| {
+                    // Returns whether to take further messages. A peek for a range of messages (`peek_char` below) also returns
+                    // WM_QUIT once no posted message is left: it is posted again to end the main loop, and taking stops, as the
+                    // next peek would only return it once more.
+                    let process_message = |msg: &MSG| {
+                        if msg.message == WM_QUIT {
+                            unsafe { PostQuitMessage(msg.wParam.0 as i32) };
+                            return false;
+                        }
                         if !self.translate_accelerator(msg) {
                             _ = unsafe { TranslateMessage(msg) };
                             unsafe { DispatchMessageW(msg) };
                         }
+                        true
                     };
                     let peek_msg = |msg: &mut _, msg_kind| unsafe {
                         PeekMessageW(msg, None, 0, 0, PM_REMOVE | msg_kind).as_bool()
                     };
                     // We need to process a paint message here as otherwise we will re-enter `run_foreground_task` before painting if we have work remaining.
                     // The reason for this is that windows prefers custom application message processing over system messages.
-                    if peek_msg(&mut msg, PM_QS_PAINT) {
-                        process_message(&msg);
-                    }
-                    while peek_msg(&mut msg, PM_QS_INPUT) {
-                        process_message(&msg);
+                    let mut take_more = !peek_msg(&mut msg, PM_QS_PAINT) || process_message(&msg);
+                    // The characters `TranslateMessage` makes of a key are posted messages, which PM_QS_INPUT skips:
+                    // they are taken before the next key, which would otherwise be handled ahead of them.
+                    let peek_char = |msg: &mut _| unsafe {
+                        PeekMessageW(msg, None, WM_CHAR, WM_CHAR, PM_REMOVE).as_bool()
+                    };
+                    while take_more && (peek_char(&mut msg) || peek_msg(&mut msg, PM_QS_INPUT)) {
+                        take_more = process_message(&msg);
                     }
                     // Allow the main loop to process other gpui events before going back into `run_foreground_task`
                     unsafe {
