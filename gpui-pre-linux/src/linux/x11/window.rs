@@ -285,6 +285,9 @@ pub struct X11WindowState {
     visibility: WindowVisibility,
     hovered: bool,
     force_render_after_recovery: bool,
+    /// The last frame did not reach the screen (no surface texture in time, or the surface was
+    /// reconfigured): the next frame request presents it again.
+    presentation_failed: bool,
     fullscreen: bool,
     client_side_decorations_supported: bool,
     decorations: WindowDecorations,
@@ -844,6 +847,7 @@ impl X11WindowState {
                 visibility: WindowVisibility::Hidden,
                 hovered: false,
                 force_render_after_recovery: false,
+                presentation_failed: false,
                 fullscreen: false,
                 maximized_vertical: false,
                 maximized_horizontal: false,
@@ -1188,6 +1192,8 @@ impl X11WindowStatePtr {
             // so every frame request must rebuild stale atlas references after recovery.
             request_frame_options.force_render |=
                 std::mem::take(&mut self.state.borrow_mut().force_render_after_recovery);
+            // Kept until a draw reaches the screen.
+            request_frame_options.require_presentation |= self.state.borrow().presentation_failed;
             fun(request_frame_options);
             self.callbacks.borrow_mut().request_frame = Some(fun);
         }
@@ -1775,7 +1781,7 @@ impl PlatformWindow for X11Window {
             return;
         }
 
-        renderer.draw(scene);
+        inner.presentation_failed = !renderer.draw(scene);
 
         if renderer.needs_redraw() {
             inner.force_render_after_recovery = true;
